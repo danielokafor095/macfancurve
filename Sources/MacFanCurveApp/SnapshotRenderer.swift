@@ -68,6 +68,9 @@ enum SnapshotRenderer {
             SnapshotSpec(filename: "23-general-en-light.png", darkMode: false, target: .general, language: "en"),
             SnapshotSpec(filename: "24-general-en-dark.png", darkMode: true, target: .general, language: "en"),
             SnapshotSpec(filename: "25-general-zh-dark.png", darkMode: true, target: .general, language: "zh-Hans"),
+            SnapshotSpec(filename: "26-fixed-independent-zh-light.png", darkMode: false, target: .fixedCustomIndependent, language: "zh-Hans"),
+            SnapshotSpec(filename: "27-fixed-independent-zh-dark.png", darkMode: true, target: .fixedCustomIndependent, language: "zh-Hans"),
+            SnapshotSpec(filename: "28-fixed-independent-en-dark.png", darkMode: true, target: .fixedCustomIndependent, language: "en"),
         ]
 
         var urls: [URL] = []
@@ -76,6 +79,8 @@ enum SnapshotRenderer {
             try await renderSingleSnapshot(spec: spec, to: fileURL)
             urls.append(fileURL)
         }
+        let menuBarURLs = try await SnapshotMenuBarRenderer.renderMenuBarSnapshots(to: outputDirectory)
+        urls.append(contentsOf: menuBarURLs)
         return urls
     }
 

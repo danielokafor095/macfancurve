@@ -229,6 +229,7 @@ jobs:
             echo "==> Stapling notarization ticket to dist/MacFanCurve.app and re-packaging zip..."
             xcrun stapler staple dist/MacFanCurve.app
             xcrun stapler validate dist/MacFanCurve.app
+            spctl --assess --type execute -vv dist/MacFanCurve.app
             rm -f "${ARCHIVE_PATH}"
             ditto -c -k --sequesterRsrc --keepParent dist/MacFanCurve.app "${ARCHIVE_PATH}"
             echo "NOTARIZED_APP=true" >> "${GITHUB_ENV}"
@@ -263,6 +264,7 @@ jobs:
             echo "==> Stapling notarization ticket to ${DMG_PATH}..."
             xcrun stapler staple "${DMG_PATH}"
             xcrun stapler validate "${DMG_PATH}"
+            spctl --assess --type open --context context:primary-signature -vv "${DMG_PATH}"
             hdiutil verify "${DMG_PATH}"
           elif [[ "${SIGNED_WITH_DEVELOPER_ID:-false}" == "true" ]]; then
             hdiutil verify "${DMG_PATH}"
