@@ -1,0 +1,162 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pr-title:
+    name: Validate PR Title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate Conventional Commits PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-zA-Z0-9._/-]+\))?!?: .+$'
+          if [[ ! "${PR_TITLE}" =~ ${pattern} ]]; then
+            echo "::error::PR title does not match Conventional Commits: ${PR_TITLE}"
+            echo "Expected format: <type>(<optional-scope>): <description>"
+            echo "Allowed types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert"
+            echo "Example: feat(curve): support custom low-temperature handoff"
+            exit 1
+          fi
+          echo "PR title matches Conventional Commits: ${PR_TITLE}"
+
+  build-and-verify:
+    name: Build & Verify (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode >= 26
+        run: |
+          version_gt() {
+            local lhs="$1" rhs="$2"
+            local l1 l2 l3 r1 r2 r3
+            IFS='.' read -r l1 l2 l3 <<< "${lhs}"
+            IFS='.' read -r r1 r2 r3 <<< "${rhs}"
+            l1="${l1//[^0-9]/}"; l2="${l2//[^0-9]/}"; l3="${l3//[^0-9]/}"
+            r1="${r1//[^0-9]/}"; r2="${r2//[^0-9]/}"; r3="${r3//[^0-9]/}"
+            l1="${l1:-0}"; l2="${l2:-0}"; l3="${l3:-0}"
+            r1="${r1:-0}"; r2="${r2:-0}"; r3="${r3:-0}"
+            if (( 10#${l1} != 10#${r1} )); then
+              (( 10#${l1} > 10#${r1} ))
+              return
+            fi
+            if (( 10#${l2} != 10#${r2} )); then
+              (( 10#${l2} > 10#${r2} ))
+              return
+            fi
+            (( 10#${l3} > 10#${r3} ))
+          }
+
+          current_dev="$(xcode-select -p 2>/dev/null || true)"
+          current_ver="0.0.0"
+          if [[ -n "${current_dev}" && -f "${current_dev%/Contents/Developer}/Contents/Info.plist" ]]; then
+            current_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${current_dev%/Contents/Developer}/Contents/Info.plist" 2>/dev/null || echo '0.0.0')"
+          fi
+
+          shopt -s nullglob
+          best_app=""
+          best_ver="0.0.0"
+          for app in /Applications/Xcode*.app; do
+            [[ -d "${app}/Contents/Developer" && -f "${app}/Contents/Info.plist" ]] || continue
+            ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${app}/Contents/Info.plist" 2>/dev/null || true)"
+            [[ -n "${ver}" ]] || continue
+            major="${ver%%.*}"
+            major="${major//[^0-9]/}"
+            [[ -n "${major}" ]] || continue
+            if (( 10#${major} >= 26 )) && version_gt "${ver}" "${best_ver}"; then
+              best_ver="${ver}"
+              best_app="${app}"
+            fi
+          done
+          shopt -u nullglob
+
+          current_major="${current_ver%%.*}"
+          current_major="${current_major//[^0-9]/}"
+          current_major="${current_major:-0}"
+
+          if [[ -n "${best_app}" ]]; then
+            best_dev="${best_app}/Contents/Developer"
+            if (( 10#${current_major} < 26 )) || { [[ "${best_dev}" != "${current_dev}" ]] && version_gt "${best_ver}" "${current_ver}"; }; then
+              echo "Selecting newest Xcode >= 26: ${best_app} (${best_ver})"
+              sudo xcode-select -s "${best_dev}"
+            else
+              echo "Keeping default Xcode: ${current_dev} (${current_ver})"
+            fi
+          else
+            echo "Keeping default developer directory: ${current_dev} (${current_ver})"
+          fi
+
+          xcodebuild -version
+          swift --version
+          xcrun --show-sdk-version
+
+      - name: Run static, script, and localization checks
+        run: |
+          echo "==> Linting Info.plist..."
+          plutil -lint Resources/Info.plist
+
+          echo "==> Linting 8 localization bundles..."
+          locales=(en zh-Hans zh-Hant ja ko de fr es)
+          for locale in "${locales[@]}"; do
+            strings_file="Sources/MacFanCurveCore/Resources/${locale}.lproj/Localizable.strings"
+            if [[ ! -s "${strings_file}" ]]; then
+              echo "::error::Missing or empty localization file: ${strings_file}"
+              exit 1
+            fi
+            plutil -lint "${strings_file}"
+          done
+
+          echo "==> Checking shell script syntax..."
+          bash -n scripts/build-app.sh scripts/build-dmg.sh scripts/uninstall-helper.sh
+
+          echo "==> Enforcing <= 500 lines per Swift file..."
+          oversized=0
+          while IFS= read -r -d '' swift_file; do
+            line_count="$(wc -l < "${swift_file}" | tr -d '[:space:]')"
+            if (( line_count > 500 )); then
+              echo "::error file=${swift_file}::Swift file exceeds 500-line limit (${line_count} lines): ${swift_file}"
+              oversized=1
+            fi
+          done < <(find Sources Tests -name '*.swift' -print0)
+          if (( oversized != 0 )); then
+            exit 1
+          fi
+
+          echo "==> Checking for forbidden SwiftUI regressions in Sources/..."
+          if grep -rnE '\.contentTransition\(\.numericText|SwiftUI\.Canvas' Sources/; then
+            echo "::error::Forbidden SwiftUI regression (.contentTransition(.numericText or SwiftUI.Canvas) found in Sources/"
+            exit 1
+          fi
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build release app bundle
+        run: ./scripts/build-app.sh
+
+      - name: Verify packaged app UI across languages
+        run: |
+          for lang in zh-Hans en ja de; do
+            echo "==> Running packaged --verify-menu (${lang})..."
+            dist/MacFanCurve.app/Contents/MacOS/MacFanCurve --verify-menu -AppleLanguages "(\"${lang}\")"
+          done
+
+      - name: Build and verify DMG installer
+        run: ./scripts/build-dmg.sh

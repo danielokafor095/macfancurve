@@ -1,0 +1,416 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0); defaults to current ref name when empty'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish Release (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode >= 26
+        run: |
+          version_gt() {
+            local lhs="$1" rhs="$2"
+            local l1 l2 l3 r1 r2 r3
+            IFS='.' read -r l1 l2 l3 <<< "${lhs}"
+            IFS='.' read -r r1 r2 r3 <<< "${rhs}"
+            l1="${l1//[^0-9]/}"; l2="${l2//[^0-9]/}"; l3="${l3//[^0-9]/}"
+            r1="${r1//[^0-9]/}"; r2="${r2//[^0-9]/}"; r3="${r3//[^0-9]/}"
+            l1="${l1:-0}"; l2="${l2:-0}"; l3="${l3:-0}"
+            r1="${r1:-0}"; r2="${r2:-0}"; r3="${r3:-0}"
+            if (( 10#${l1} != 10#${r1} )); then
+              (( 10#${l1} > 10#${r1} ))
+              return
+            fi
+            if (( 10#${l2} != 10#${r2} )); then
+              (( 10#${l2} > 10#${r2} ))
+              return
+            fi
+            (( 10#${l3} > 10#${r3} ))
+          }
+
+          current_dev="$(xcode-select -p 2>/dev/null || true)"
+          current_ver="0.0.0"
+          if [[ -n "${current_dev}" && -f "${current_dev%/Contents/Developer}/Contents/Info.plist" ]]; then
+            current_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${current_dev%/Contents/Developer}/Contents/Info.plist" 2>/dev/null || echo '0.0.0')"
+          fi
+
+          shopt -s nullglob
+          best_app=""
+          best_ver="0.0.0"
+          for app in /Applications/Xcode*.app; do
+            [[ -d "${app}/Contents/Developer" && -f "${app}/Contents/Info.plist" ]] || continue
+            ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${app}/Contents/Info.plist" 2>/dev/null || true)"
+            [[ -n "${ver}" ]] || continue
+            major="${ver%%.*}"
+            major="${major//[^0-9]/}"
+            [[ -n "${major}" ]] || continue
+            if (( 10#${major} >= 26 )) && version_gt "${ver}" "${best_ver}"; then
+              best_ver="${ver}"
+              best_app="${app}"
+            fi
+          done
+          shopt -u nullglob
+
+          current_major="${current_ver%%.*}"
+          current_major="${current_major//[^0-9]/}"
+          current_major="${current_major:-0}"
+
+          if [[ -n "${best_app}" ]]; then
+            best_dev="${best_app}/Contents/Developer"
+            if (( 10#${current_major} < 26 )) || { [[ "${best_dev}" != "${current_dev}" ]] && version_gt "${best_ver}" "${current_ver}"; }; then
+              echo "Selecting newest Xcode >= 26: ${best_app} (${best_ver})"
+              sudo xcode-select -s "${best_dev}"
+            else
+              echo "Keeping default Xcode: ${current_dev} (${current_ver})"
+            fi
+          else
+            echo "Keeping default developer directory: ${current_dev} (${current_ver})"
+          fi
+
+          xcodebuild -version
+          swift --version
+          xcrun --show-sdk-version
+
+      - name: Resolve release version and verify Info.plist
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          CURRENT_REF: ${{ github.ref }}
+        run: |
+          RELEASE_TAG="${INPUT_TAG:-${REF_NAME}}"
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [[ "${RELEASE_TAG}" == *..* ]]; then
+            echo "::error::Invalid release tag '${RELEASE_TAG}'. Expected semantic version tag starting with 'v' (e.g. v1.0.0)."
+            exit 1
+          fi
+
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${CURRENT_REF}" != "refs/tags/${RELEASE_TAG}" ]]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              echo "==> Tag ${RELEASE_TAG} already exists on origin; checking out exact tagged commit..."
+              git fetch --depth=1 origin "refs/tags/${RELEASE_TAG}"
+              git checkout --detach FETCH_HEAD
+            else
+              echo "==> Tag ${RELEASE_TAG} does not exist on origin yet; building current HEAD ($(git rev-parse --short HEAD))."
+            fi
+          fi
+
+          RELEASE_TARGET_SHA="$(git rev-parse HEAD)"
+          VERSION="${RELEASE_TAG#v}"
+          PLIST_VERSION="$(defaults read "${PWD}/Resources/Info.plist" CFBundleShortVersionString)"
+          BASE_VERSION="${VERSION%%-*}"
+
+          if [[ "${PLIST_VERSION}" != "${VERSION}" ]] && ! { [[ "${VERSION}" == *-* ]] && [[ "${PLIST_VERSION}" == "${BASE_VERSION}" ]]; }; then
+            echo "::error::Version mismatch: tag '${RELEASE_TAG}' resolves to '${VERSION}', but Resources/Info.plist CFBundleShortVersionString is '${PLIST_VERSION}'."
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${RELEASE_TAG}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          ARCHIVE_NAME="MacFanCurve-${VERSION}-arm64.zip"
+          ARCHIVE_PATH="dist/${ARCHIVE_NAME}"
+          DMG_NAME="MacFanCurve-${VERSION}-arm64.dmg"
+          DMG_PATH="dist/${DMG_NAME}"
+
+          {
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "RELEASE_TARGET_SHA=${RELEASE_TARGET_SHA}"
+            echo "VERSION=${VERSION}"
+            echo "ARCHIVE_NAME=${ARCHIVE_NAME}"
+            echo "ARCHIVE_PATH=${ARCHIVE_PATH}"
+            echo "DMG_NAME=${DMG_NAME}"
+            echo "DMG_PATH=${DMG_PATH}"
+            echo "IS_PRERELEASE=${IS_PRERELEASE}"
+          } >> "${GITHUB_ENV}"
+
+          echo "Verified release tag=${RELEASE_TAG}, commit=${RELEASE_TARGET_SHA}, version=${VERSION}, Info.plist=${PLIST_VERSION}, prerelease=${IS_PRERELEASE}"
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build and sign release app bundle
+        env:
+          CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+        run: |
+          if [[ -n "${CERT_BASE64}" && -n "${CERT_PASSWORD}" && -n "${SIGNING_IDENTITY}" ]]; then
+            echo "==> Configuring temporary keychain for Developer ID signing..."
+            KEYCHAIN_PATH="${RUNNER_TEMP}/macfancurve-signing.keychain-db"
+            CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
+            KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+
+            {
+              echo "SIGNING_KEYCHAIN_PATH=${KEYCHAIN_PATH}"
+              echo "SIGNING_CERT_PATH=${CERT_PATH}"
+            } >> "${GITHUB_ENV}"
+
+            printf '%s' "${CERT_BASE64}" | base64 --decode > "${CERT_PATH}"
+            chmod 600 "${CERT_PATH}"
+
+            security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+            security import "${CERT_PATH}" \
+              -P "${CERT_PASSWORD}" \
+              -A -t cert -f pkcs12 \
+              -k "${KEYCHAIN_PATH}"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+
+            existing_keychains=()
+            while IFS= read -r kc; do
+              kc="${kc#"${kc%%[![:space:]]*}"}"
+              kc="${kc%\"}"
+              kc="${kc#\"}"
+              [[ -n "${kc}" ]] && existing_keychains+=("${kc}")
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" "${existing_keychains[@]}"
+
+            rm -f "${CERT_PATH}"
+
+            CODESIGN_IDENTITY="${SIGNING_IDENTITY}" ./scripts/build-app.sh
+            echo "SIGNED_WITH_DEVELOPER_ID=true" >> "${GITHUB_ENV}"
+          else
+            echo "==> Developer ID secrets not configured; building with ad-hoc signature..."
+            ./scripts/build-app.sh
+            echo "SIGNED_WITH_DEVELOPER_ID=false" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Verify packaged app UI
+        run: |
+          for lang in zh-Hans en; do
+            echo "==> Running packaged --verify-menu (${lang})..."
+            dist/MacFanCurve.app/Contents/MacOS/MacFanCurve --verify-menu -AppleLanguages "(\"${lang}\")"
+          done
+
+      - name: Package release zip archive
+        run: |
+          rm -f "${ARCHIVE_PATH}"
+          ditto -c -k --sequesterRsrc --keepParent dist/MacFanCurve.app "${ARCHIVE_PATH}"
+          ls -lh "${ARCHIVE_PATH}"
+
+      - name: Notarize and staple app bundle (optional)
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_APP_PASSWORD: ${{ secrets.NOTARY_APP_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+        run: |
+          if [[ "${SIGNED_WITH_DEVELOPER_ID:-false}" == "true" && -n "${NOTARY_APPLE_ID}" && -n "${NOTARY_APP_PASSWORD}" && -n "${NOTARY_TEAM_ID}" ]]; then
+            echo "==> Submitting ${ARCHIVE_PATH} for Apple notarization..."
+            xcrun notarytool submit "${ARCHIVE_PATH}" \
+              --apple-id "${NOTARY_APPLE_ID}" \
+              --password "${NOTARY_APP_PASSWORD}" \
+              --team-id "${NOTARY_TEAM_ID}" \
+              --wait
+
+            echo "==> Stapling notarization ticket to dist/MacFanCurve.app and re-packaging zip..."
+            xcrun stapler staple dist/MacFanCurve.app
+            xcrun stapler validate dist/MacFanCurve.app
+            rm -f "${ARCHIVE_PATH}"
+            ditto -c -k --sequesterRsrc --keepParent dist/MacFanCurve.app "${ARCHIVE_PATH}"
+            echo "NOTARIZED_APP=true" >> "${GITHUB_ENV}"
+          else
+            echo "==> Skipping app notarization (requires Developer ID signing and notary secrets)."
+            echo "NOTARIZED_APP=false" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Package release DMG (sign and notarize if configured)
+        env:
+          SIGNING_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_APP_PASSWORD: ${{ secrets.NOTARY_APP_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+        run: |
+          ./scripts/build-dmg.sh dist/MacFanCurve.app "${DMG_PATH}"
+
+          if [[ "${SIGNED_WITH_DEVELOPER_ID:-false}" == "true" && -n "${SIGNING_IDENTITY}" ]]; then
+            echo "==> Signing ${DMG_PATH} with Developer ID identity..."
+            codesign --force --sign "${SIGNING_IDENTITY}" --timestamp "${DMG_PATH}"
+            codesign --verify --verbose=2 "${DMG_PATH}"
+          fi
+
+          if [[ "${NOTARIZED_APP:-false}" == "true" && -n "${NOTARY_APPLE_ID}" && -n "${NOTARY_APP_PASSWORD}" && -n "${NOTARY_TEAM_ID}" ]]; then
+            echo "==> Submitting ${DMG_PATH} for Apple notarization..."
+            xcrun notarytool submit "${DMG_PATH}" \
+              --apple-id "${NOTARY_APPLE_ID}" \
+              --password "${NOTARY_APP_PASSWORD}" \
+              --team-id "${NOTARY_TEAM_ID}" \
+              --wait
+
+            echo "==> Stapling notarization ticket to ${DMG_PATH}..."
+            xcrun stapler staple "${DMG_PATH}"
+            xcrun stapler validate "${DMG_PATH}"
+            hdiutil verify "${DMG_PATH}"
+          elif [[ "${SIGNED_WITH_DEVELOPER_ID:-false}" == "true" ]]; then
+            hdiutil verify "${DMG_PATH}"
+          fi
+
+      - name: Generate SHA-256 checksums
+        run: |
+          (cd dist && shasum -a 256 "${DMG_NAME}" "${ARCHIVE_NAME}" > SHA256SUMS.txt)
+          DMG_SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
+          echo "DMG_SHA256=${DMG_SHA256}" >> "${GITHUB_ENV}"
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v ver="${VERSION}" '
+              BEGIN { in_section = 0 }
+              /^## \[/ {
+                if (in_section) { exit }
+                if (index($0, "## [" ver "]") == 1) {
+                  in_section = 1
+                  next
+                }
+              }
+              in_section { print }
+            ' CHANGELOG.md | awk '
+              NF { found = 1 }
+              found { lines[++n] = $0; last = (NF ? n : last) }
+              END { for (i = 1; i <= last; i++) print lines[i] }
+            ' > "${NOTES_FILE}"
+          else
+            : > "${NOTES_FILE}"
+          fi
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "==> Release ${RELEASE_TAG} already exists; uploading assets with --clobber..."
+            gh release upload "${RELEASE_TAG}" \
+              "${DMG_PATH}" \
+              "${ARCHIVE_PATH}" \
+              dist/SHA256SUMS.txt \
+              --clobber
+          else
+            echo "==> Creating GitHub Release ${RELEASE_TAG}..."
+            release_args=(
+              "${RELEASE_TAG}"
+              "${DMG_PATH}"
+              "${ARCHIVE_PATH}"
+              "dist/SHA256SUMS.txt"
+              --title "MacFanCurve ${RELEASE_TAG}"
+              --target "${RELEASE_TARGET_SHA}"
+            )
+            if [[ -s "${NOTES_FILE}" ]] && grep -q '[^[:space:]]' "${NOTES_FILE}"; then
+              release_args+=(--notes-file "${NOTES_FILE}")
+            else
+              release_args+=(--generate-notes)
+            fi
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              release_args+=(--prerelease)
+            fi
+            gh release create "${release_args[@]}"
+          fi
+
+      - name: Update Homebrew Tap Cask (if configured)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
+        run: |
+          if [[ "${IS_PRERELEASE:-false}" == "true" ]]; then
+            echo "==> Skipping Homebrew Tap update for prerelease ${RELEASE_TAG}."
+            exit 0
+          fi
+
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" || -z "${HOMEBREW_TAP_REPO}" ]]; then
+            echo "==> Skipping Homebrew Tap update (HOMEBREW_TAP_TOKEN or HOMEBREW_TAP_REPO not configured)."
+            exit 0
+          fi
+
+          if [[ ! "${HOMEBREW_TAP_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || [[ "${HOMEBREW_TAP_REPO}" == *..* ]]; then
+            echo "::error::Invalid HOMEBREW_TAP_REPO '${HOMEBREW_TAP_REPO}'. Expected '<owner>/<repo>' (e.g. 'owner/homebrew-tap')."
+            exit 1
+          fi
+
+          if [[ ! "${DMG_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid DMG SHA-256 checksum: '${DMG_SHA256:-}'"
+            exit 1
+          fi
+
+          TAP_TMP_DIR="$(mktemp -d "${RUNNER_TEMP}/homebrew-tap.XXXXXX")"
+          TAP_DIR="${TAP_TMP_DIR}/tap"
+          ASKPASS_SCRIPT="${TAP_TMP_DIR}/git-askpass.sh"
+          trap 'rm -rf "${TAP_TMP_DIR}"' EXIT
+
+          cat > "${ASKPASS_SCRIPT}" <<'EOF'
+          #!/usr/bin/env bash
+          case "$1" in
+            *Username*|*username*) printf '%s\n' "x-access-token" ;;
+            *Password*|*password*) printf '%s\n' "${HOMEBREW_TAP_TOKEN}" ;;
+          esac
+          EOF
+          chmod 700 "${ASKPASS_SCRIPT}"
+
+          echo "==> Cloning Homebrew Tap ${HOMEBREW_TAP_REPO}..."
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${ASKPASS_SCRIPT}" \
+            git -c credential.helper= clone --depth=1 \
+              "https://x-access-token@github.com/${HOMEBREW_TAP_REPO}.git" \
+              "${TAP_DIR}"
+
+          CASK_FILE="${TAP_DIR}/Casks/macfancurve.rb"
+          if [[ ! -f "${CASK_FILE}" ]]; then
+            echo "::error::Casks/macfancurve.rb not found in ${HOMEBREW_TAP_REPO}."
+            exit 1
+          fi
+
+          CASK_FILE="${CASK_FILE}" VERSION="${VERSION}" DMG_SHA256="${DMG_SHA256}" ruby <<'RUBY'
+          path = ENV.fetch("CASK_FILE")
+          ver = ENV.fetch("VERSION")
+          sha = ENV.fetch("DMG_SHA256")
+          content = File.read(path)
+          ver_ok = content.sub!(/^(\s*version\s+)(["'])[^"']+\2/) { "#{$1}\"#{ver}\"" }
+          sha_ok = content.sub!(/^(\s*sha256\s+)(?:(["'])[^"']*\2|:no_check)/) { "#{$1}\"#{sha}\"" }
+          abort("Failed to locate version field in #{path}") unless ver_ok
+          abort("Failed to locate sha256 field in #{path}") unless sha_ok
+          File.write(path, content)
+          RUBY
+
+          if git -C "${TAP_DIR}" diff --quiet -- Casks/macfancurve.rb; then
+            echo "==> Homebrew Tap cask Casks/macfancurve.rb is already up to date for v${VERSION}."
+            exit 0
+          fi
+
+          git -C "${TAP_DIR}" config user.name "github-actions[bot]"
+          git -C "${TAP_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${TAP_DIR}" add Casks/macfancurve.rb
+          git -C "${TAP_DIR}" commit -m "chore(macfancurve): update to v${VERSION}"
+
+          echo "==> Pushing Homebrew Tap update for v${VERSION}..."
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${ASKPASS_SCRIPT}" \
+            git -C "${TAP_DIR}" -c credential.helper= push origin HEAD
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          if [[ -n "${SIGNING_CERT_PATH:-}" && -f "${SIGNING_CERT_PATH}" ]]; then
+            rm -f "${SIGNING_CERT_PATH}"
+          fi
+          if [[ -n "${SIGNING_KEYCHAIN_PATH:-}" && -f "${SIGNING_KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${SIGNING_KEYCHAIN_PATH}" || rm -f "${SIGNING_KEYCHAIN_PATH}"
+          fi
