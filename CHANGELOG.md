@@ -5,6 +5,18 @@ All notable changes to MacFanCurve will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-11-30
+
+### Changed
+
+- **App Icon Redesign**: Replaced the app icon with a cleaner CNC-machined metallic large-blade fan featuring an embedded blue optical bezel ring, micro-tick dial, and zero glow bleed across all macOS icon sizes (`16px`–`1024px`).
+- **Bilingual Documentation & Previews**: Refined English and Simplified Chinese READMEs with clearer feature highlights (including all 7 selectable thermal curve sources), consolidated first-launch Gatekeeper & helper notes (`xattr -dr com.apple.quarantine`), streamlined local uninstall blocks, and 8 new Light/Dark bilingual previews for Fixed Speed Control and the Menu Bar.
+
+### Added
+
+- **Snapshot Rendering**: Added `SnapshotMenuBarRenderer` and bilingual Light/Dark fixed-speed specs to `--render-snapshots` for deterministic 2× Retina menu bar and fixed-speed UI captures.
+- **Release Gatekeeping**: Added `spctl --assess` verification gates for notarized `.app` and `.dmg` artifacts in `.github/workflows/release.yml`.
+
 ## [1.0.0] - 2026-11-30
 
 Initial open-source release of MacFanCurve for Apple Silicon Macs (macOS 15.7+).
