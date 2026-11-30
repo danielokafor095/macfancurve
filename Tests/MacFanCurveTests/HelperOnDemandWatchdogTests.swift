@@ -4,12 +4,101 @@ import os
 @testable import MacFanCurveCore
 @testable import SMCKit
 
+/// Deterministic synchronization gate for tests that need to hold a slow SMC write
+/// inside `HelperCommandProcessor.controlLock` while issuing concurrent IPC commands.
+private final class ManualWriteGate: Sendable {
+    private struct State: Sendable {
+        var entered: Bool = false
+        var released: Bool = false
+        var timedOut: Bool = false
+        var enteredWaiters: [CheckedContinuation<Bool, Never>] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let releaseGate = DispatchSemaphore(value: 0)
+    private let safetyTimeoutSeconds: Double
+
+    init(safetyTimeoutSeconds: Double = 5.0) {
+        self.safetyTimeoutSeconds = safetyTimeoutSeconds
+    }
+
+    /// Invoked synchronously on the helper server's GCD `clientQueue` inside `setManualTargets`.
+    /// Signals `enteredSignal` waiters and blocks on `releaseGate` until released (or 5s safety timeout).
+    func enterAndBlock() {
+        let (waiters, alreadyReleased) = state.withLock { s -> ([CheckedContinuation<Bool, Never>], Bool) in
+            s.entered = true
+            let pending = s.enteredWaiters
+            s.enteredWaiters.removeAll()
+            return (pending, s.released)
+        }
+        for waiter in waiters {
+            waiter.resume(returning: true)
+        }
+        if !alreadyReleased {
+            _ = releaseGate.wait(timeout: .now() + safetyTimeoutSeconds)
+        }
+    }
+
+    /// Cooperatively suspends (without blocking a Swift Concurrency thread) until `enterAndBlock()` is reached.
+    func waitUntilEntered(timeoutSeconds: Double = 3.0) async -> Bool {
+        let alreadyEntered = state.withLock { $0.entered }
+        if alreadyEntered { return true }
+
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await withCheckedContinuation { continuation in
+                    let immediateResult: Bool? = self.state.withLock { s in
+                        if s.entered { return true }
+                        if s.timedOut { return false }
+                        s.enteredWaiters.append(continuation)
+                        return nil
+                    }
+                    if let immediateResult {
+                        continuation.resume(returning: immediateResult)
+                    }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                return false
+            }
+
+            let first = await group.next() ?? false
+            group.cancelAll()
+            if !first {
+                let remaining = self.state.withLock { s -> [CheckedContinuation<Bool, Never>] in
+                    s.timedOut = true
+                    let pending = s.enteredWaiters
+                    s.enteredWaiters.removeAll()
+                    return pending
+                }
+                for waiter in remaining {
+                    waiter.resume(returning: false)
+                }
+            }
+            return first
+        }
+    }
+
+    /// Idempotently unblocks the waiting `setManualTargets` call.
+    func release() {
+        let shouldSignal = state.withLock { s -> Bool in
+            guard !s.released else { return false }
+            s.released = true
+            return s.entered
+        }
+        if shouldSignal {
+            releaseGate.signal()
+        }
+    }
+}
+
 private final class WatchdogFakeSMC: SMCFanControlling, Sendable {
     struct State: Sendable {
         var fans: [SMCFanReading]
         var autoRestoreCount: Int = 0
         var manualWriteCount: Int = 0
-        var slowManualDelayMicroseconds: UInt32 = 0
+        var manualWriteGate: ManualWriteGate? = nil
     }
 
     let state: OSAllocatedUnfairLock<State>
@@ -26,6 +115,11 @@ private final class WatchdogFakeSMC: SMCFanControlling, Sendable {
     }
 
     var autoRestoreCount: Int { state.withLock { $0.autoRestoreCount } }
+    var manualWriteCount: Int { state.withLock { $0.manualWriteCount } }
+
+    func setManualWriteGate(_ gate: ManualWriteGate?) {
+        state.withLock { $0.manualWriteGate = gate }
+    }
 
     func readFans() throws -> [SMCFanReading] {
         state.withLock { $0.fans }
@@ -42,10 +136,8 @@ private final class WatchdogFakeSMC: SMCFanControlling, Sendable {
     }
 
     func setManualTargets(_ targets: [Int: Int]) throws -> [SMCFanReading] {
-        let delay = state.withLock { $0.slowManualDelayMicroseconds }
-        if delay > 0 {
-            usleep(delay)
-        }
+        let gate = state.withLock { $0.manualWriteGate }
+        gate?.enterAndBlock()
         return state.withLock { s in
             s.manualWriteCount += 1
             s.fans = s.fans.map { fan in
@@ -131,15 +223,15 @@ struct HelperOnDemandWatchdogTests {
         let (server, client) = try makeServerAndClient(smc: smc)
         defer { server.stop(restoreAuto: false) }
 
-        _ = try await client.send(.setTarget(spec: .linked(rpm: 4200), failsafeLeaseSeconds: 0.10))
+        _ = try await client.send(.setTarget(spec: .linked(rpm: 4200), failsafeLeaseSeconds: 0.25))
         server.flushWatchdogQueueForTesting()
         #expect(server.isWatchdogTimerArmed == true)
         #expect(server.watchdogArmCount == 1)
         #expect(server.watchdogFireCount == 0)
         #expect(smc.autoRestoreCount == 0)
 
-        // Wait up to 1.0s for the single-shot expiry at ~100ms.
-        for _ in 0..<40 {
+        // Wait up to 2.0s for the single-shot expiry at ~250ms.
+        for _ in 0..<80 {
             if smc.autoRestoreCount >= 1 { break }
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -163,24 +255,24 @@ struct HelperOnDemandWatchdogTests {
         let (server, client) = try makeServerAndClient(smc: smc)
         defer { server.stop(restoreAuto: false) }
 
-        _ = try await client.send(.setTarget(spec: .linked(rpm: 4400), failsafeLeaseSeconds: 0.16))
+        _ = try await client.send(.setTarget(spec: .linked(rpm: 4400), failsafeLeaseSeconds: 0.35))
         server.flushWatchdogQueueForTesting()
         let initialDeadline = try #require(server.watchdogScheduledDeadline)
 
-        // Renew at +70ms with a fresh 220ms lease -> original 160ms deadline must NOT fire!
-        try await Task.sleep(for: .milliseconds(70))
-        _ = try await client.send(.heartbeat(failsafeLeaseSeconds: 0.22))
+        // Renew at +80ms (270ms headroom before 350ms expiry) with a fresh 550ms lease -> original deadline must NOT fire!
+        try await Task.sleep(for: .milliseconds(80))
+        _ = try await client.send(.heartbeat(failsafeLeaseSeconds: 0.55))
         server.flushWatchdogQueueForTesting()
         let renewedDeadline = try #require(server.watchdogScheduledDeadline)
         #expect(renewedDeadline > initialDeadline)
 
-        // Past original 160ms deadline (now ~190ms total), still manual and 0 restores!
-        try await Task.sleep(for: .milliseconds(120))
+        // Past original 350ms deadline (~380ms total, 250ms headroom before renewed 550ms expiry), still manual and 0 restores!
+        try await Task.sleep(for: .milliseconds(300))
         #expect(smc.autoRestoreCount == 0)
         #expect(server.isWatchdogTimerArmed == true)
 
-        // Wait for renewed deadline (~290ms total) to expire -> restores Auto cleanly once and disarms.
-        for _ in 0..<40 {
+        // Wait up to 2.0s for renewed deadline (~630ms total) to expire -> restores Auto cleanly once and disarms.
+        for _ in 0..<80 {
             if smc.autoRestoreCount >= 1 { break }
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -195,18 +287,18 @@ struct HelperOnDemandWatchdogTests {
         let (server, client) = try makeServerAndClient(smc: smc)
         defer { server.stop(restoreAuto: false) }
 
-        _ = try await client.send(.setFullBlast(failsafeLeaseSeconds: 0.12))
+        _ = try await client.send(.setFullBlast(failsafeLeaseSeconds: 0.35))
         server.flushWatchdogQueueForTesting()
         #expect(server.isWatchdogTimerArmed == true)
 
-        // Explicit setAuto restores Auto once and immediately disarms timer.
+        // Explicit setAuto restores Auto once and immediately disarms timer (350ms headroom before expiry).
         _ = try await client.send(.setAuto)
         server.flushWatchdogQueueForTesting()
         #expect(smc.autoRestoreCount == 1)
         #expect(server.isWatchdogTimerArmed == false)
 
-        // Wait well past the cancelled 120ms lease -> 0 watchdog fires and still exactly 1 Auto restore.
-        try await Task.sleep(for: .milliseconds(200))
+        // Wait well past the cancelled 350ms lease -> 0 watchdog fires and still exactly 1 Auto restore.
+        try await Task.sleep(for: .milliseconds(420))
         server.flushWatchdogQueueForTesting()
         #expect(server.watchdogFireCount == 0)
         #expect(smc.autoRestoreCount == 1)
@@ -216,22 +308,37 @@ struct HelperOnDemandWatchdogTests {
     @Test("UnixSocketHelperClient concurrent GCD I/O queue handles overlapping slow write and fast ping cleanly")
     func nonBlockingIPCClientQueueServesConcurrentRequests() async throws {
         let smc = WatchdogFakeSMC()
-        smc.state.withLock { $0.slowManualDelayMicroseconds = 150_000 } // 150ms simulated unlock
+        let gate = ManualWriteGate(safetyTimeoutSeconds: 5.0)
+        smc.setManualWriteGate(gate)
         let (server, client) = try makeServerAndClient(smc: smc)
         defer { server.stop(restoreAuto: false) }
 
-        async let slowWrite = client.send(.setTarget(spec: .linked(rpm: 4100), failsafeLeaseSeconds: 5.0), timeoutSeconds: 5.0)
-        // Give the slow write a moment to enter server handling, then issue a concurrent fast ping.
-        try await Task.sleep(for: .milliseconds(20))
-        let pingStart = ContinuousClock.now
-        let pong = try await client.send(.ping, timeoutSeconds: 2.0)
-        let pingElapsed = pingStart.duration(to: ContinuousClock.now)
+        async let slowWrite = client.send(
+            .setTarget(spec: .linked(rpm: 4100), failsafeLeaseSeconds: 5.0),
+            timeoutSeconds: 5.0
+        )
+        defer {
+            smc.setManualWriteGate(nil)
+            gate.release()
+        }
 
-        let writeResp = try await slowWrite
+        // Wait deterministically until slowWrite is actively blocked inside server handling & controlLock.
+        let entered = await gate.waitUntilEntered(timeoutSeconds: 3.0)
+        #expect(entered == true)
+        #expect(smc.manualWriteCount == 0)
+
+        // Issue a concurrent fast ping while slowWrite is guaranteed in-flight.
+        // If client ioQueue, server clientQueue, or processor controlLock serialized ping behind slowWrite,
+        // this would time out (2.0s) or only return after slowWrite finished.
+        let pong = try await client.send(.ping, timeoutSeconds: 2.0)
         #expect(pong.ok == true)
+        #expect(smc.manualWriteCount == 0)
+
+        // Release the blocked slow write and verify it completes cleanly afterward.
+        gate.release()
+        let writeResp = try await slowWrite
         #expect(writeResp.ok == true)
-        // Ping completes without waiting on the 150ms slow write and without starving cooperative tasks.
-        #expect(pingElapsed < .milliseconds(120))
+        #expect(smc.manualWriteCount == 1)
     }
 
     @Test("Slow .setTarget outliving an earlier short lease is never clobbered to Auto by watchdog firing mid-write")
@@ -240,29 +347,49 @@ struct HelperOnDemandWatchdogTests {
         let (server, client) = try makeServerAndClient(smc: smc)
         defer { server.stop(restoreAuto: false) }
 
-        // 1. Establish an initial manual preset with a short 80ms lease.
-        let initialResp = try await client.send(.setTarget(spec: .linked(rpm: 3500), failsafeLeaseSeconds: 0.08))
+        // 1. Establish an initial manual preset with a short 300ms lease (enough headroom for slowSwitch to enter controlLock).
+        let initialResp = try await client.send(.setTarget(spec: .linked(rpm: 3500), failsafeLeaseSeconds: 0.30))
         #expect(initialResp.ok == true)
+        #expect(smc.manualWriteCount == 1)
         server.flushWatchdogQueueForTesting()
         #expect(server.isWatchdogTimerArmed == true)
 
-        // 2. Simulate a slow subsequent .setTarget (180ms > 80ms remaining lease) with a fresh 5.0s lease.
-        smc.state.withLock { $0.slowManualDelayMicroseconds = 180_000 }
+        // 2. Hold a subsequent .setTarget (fresh 5.0s lease) inside controlLock via a deterministic gate.
+        let gate = ManualWriteGate(safetyTimeoutSeconds: 5.0)
+        smc.setManualWriteGate(gate)
         async let slowSwitch = client.send(
             .setTarget(spec: .linked(rpm: 5000), failsafeLeaseSeconds: 5.0),
             timeoutSeconds: 5.0
         )
+        defer {
+            smc.setManualWriteGate(nil)
+            gate.release()
+        }
 
-        // Wait until the slow write is inside controlLock and verify .ping still answers non-blockingly.
-        try await Task.sleep(for: .milliseconds(30))
-        let pingStart = ContinuousClock.now
+        // Wait deterministically until slowSwitch is inside controlLock before the initial 300ms lease expires.
+        let entered = await gate.waitUntilEntered(timeoutSeconds: 3.0)
+        #expect(entered == true)
+        #expect(smc.autoRestoreCount == 0)
+
+        // Verify .ping still answers non-blockingly while slowSwitch is gated inside controlLock.
         let midPong = try await client.send(.ping, timeoutSeconds: 2.0)
         #expect(midPong.ok == true)
-        #expect(pingStart.duration(to: ContinuousClock.now) < .milliseconds(100))
+        #expect(smc.manualWriteCount == 1)
 
-        // Wait for the slow switch to complete (the 80ms watchdog fires while slowSwitch holds controlLock).
+        // Keep slowSwitch gated until the initial 300ms watchdog actually fires and contends on controlLock.
+        // UnixSocketHelperServer increments watchdogFireCount before checkFailsafeLeaseExpiration() acquires controlLock.
+        for _ in 0..<80 {
+            if server.watchdogFireCount >= 1 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(server.watchdogFireCount >= 1)
+        #expect(smc.autoRestoreCount == 0)
+
+        // Release slowSwitch and wait for both the write and the queued watchdog check to finish.
+        gate.release()
         let switchResp = try await slowSwitch
         #expect(switchResp.ok == true)
+        #expect(smc.manualWriteCount == 2)
         server.flushWatchdogQueueForTesting()
 
         // Watchdog actually fired during the slow write, yet SMC was NEVER clobbered back to Auto!
