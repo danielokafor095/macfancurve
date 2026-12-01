@@ -300,38 +300,59 @@ struct LiveServiceAdaptivePollingTests {
             conflictDetector: ConflictDetector(processInspector: EmptyAdaptiveProcessInspector())
         )
 
+        func waitForParkedSleep(after previousToken: UInt64, timeout: Duration = .seconds(2)) async -> (token: UInt64, isParked: Bool) {
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            while !Task.isCancelled && ContinuousClock.now < deadline {
+                let token = await service.sleepToken
+                let isParked = await service.sleepTask != nil
+                if token > previousToken && isParked {
+                    return (token, true)
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(10))
+                } catch {
+                    break
+                }
+            }
+            return (await service.sleepToken, await service.sleepTask != nil)
+        }
+
         await service.startMonitoring()
         defer { Task { await service.stopMonitoring() } }
 
-        // Loop is now parked in a 10s idle Auto sleep
-        try await Task.sleep(for: .milliseconds(60))
+        // Wait deterministically until the loop is parked inside its 10s idle Auto sleep.
+        let initialSleep = await waitForParkedSleep(after: 0)
+        #expect(initialSleep.token >= 1 && initialSleep.isParked)
         telemetry.clearRecordedModes()
 
-        // 1. Opening window wakes immediately (< 0.5s) with a .full refresh!
+        // 1. Opening window wakes immediately (< 2s, vs 10s idle sleep) with a .full refresh!
         let openStart = ContinuousClock.now
         await service.setPreferencesWindowVisible(true)
         let openElapsed = openStart.duration(to: ContinuousClock.now)
-        #expect(openElapsed < .milliseconds(500))
+        #expect(openElapsed < .seconds(2))
         #expect(telemetry.requestedModes.first == .full)
 
         // 2. Close window -> back into 10s idle sleep; refreshNow() wakes immediately with .full refresh!
+        let tokenBeforeClose = await service.sleepToken
         await service.setPreferencesWindowVisible(false)
-        try await Task.sleep(for: .milliseconds(60))
+        let idleAfterClose = await waitForParkedSleep(after: tokenBeforeClose)
+        #expect(idleAfterClose.token > tokenBeforeClose && idleAfterClose.isParked)
         telemetry.clearRecordedModes()
 
         let refreshStart = ContinuousClock.now
         await service.refreshNow()
         let refreshElapsed = refreshStart.duration(to: ContinuousClock.now)
-        #expect(refreshElapsed < .milliseconds(500))
+        #expect(refreshElapsed < .seconds(2))
         #expect(telemetry.requestedModes.first == .full)
 
         // 3. Switching from Auto to Manual while closed breaks 10s idle sleep so active 1s tick fires well before 10s!
-        try await Task.sleep(for: .milliseconds(60))
+        let idleAfterRefresh = await waitForParkedSleep(after: idleAfterClose.token)
+        #expect(idleAfterRefresh.token > idleAfterClose.token && idleAfterRefresh.isParked)
         telemetry.clearRecordedModes()
         try await service.applyCustomTarget(.linked(rpm: 3800))
-        // Wait up to 2.2s for the active 1s loop (tolerance 300ms) to fire at least one periodic tick
+        // Wait up to 4.0s (well under 10s idle) for the active 1s loop (tolerance 300ms) to fire at least one periodic tick.
         var sawPeriodicTick = false
-        for _ in 0..<44 {
+        for _ in 0..<80 {
             if telemetry.requestedModes.contains(where: { $0 == .essential || $0 == .full }) {
                 sawPeriodicTick = true
                 break

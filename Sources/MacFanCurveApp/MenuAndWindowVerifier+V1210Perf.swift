@@ -304,24 +304,24 @@ extension MenuAndWindowVerifier {
         defer { prefs.teardown() }
 
         prefs.show(destination: .general, headlessForTesting: true)
-        try? await Task.sleep(for: .milliseconds(40))
+        let sawShow = await waitUntil(timeout: .seconds(2)) { spy.visibilityEvents == [true] }
         try assertTrue(
-            spy.visibilityEvents == [true],
+            sawShow,
             "v1210-wiring: show() must forward setPreferencesWindowVisible(true), got \(spy.visibilityEvents)"
         )
 
         // Redundant show while already visible should not duplicate visibility IPC.
         prefs.show(destination: .thermalMonitor, headlessForTesting: true)
-        try? await Task.sleep(for: .milliseconds(40))
+        let sawUnexpectedDuplicate = await waitUntil(timeout: .milliseconds(80)) { spy.visibilityEvents.count > 1 }
         try assertTrue(
-            spy.visibilityEvents == [true],
+            !sawUnexpectedDuplicate && spy.visibilityEvents == [true],
             "v1210-wiring: redundant show() while already visible must deduplicate visibility calls, got \(spy.visibilityEvents)"
         )
 
         prefs.teardown()
-        try? await Task.sleep(for: .milliseconds(40))
+        let sawClose = await waitUntil(timeout: .seconds(2)) { spy.visibilityEvents == [true, false] }
         try assertTrue(
-            spy.visibilityEvents == [true, false],
+            sawClose,
             "v1210-wiring: teardown()/close must forward setPreferencesWindowVisible(false), got \(spy.visibilityEvents)"
         )
 
@@ -333,9 +333,9 @@ extension MenuAndWindowVerifier {
         let refreshesBefore = spy.refreshCount
         statusBar.menuWillOpen(menu)
         try assertTrue(statusBar.isMenuOpen, "v1210-wiring: menuWillOpen must mark isMenuOpen = true")
-        try? await Task.sleep(for: .milliseconds(40))
+        let sawMenuRefresh = await waitUntil(timeout: .seconds(2)) { spy.refreshCount == refreshesBefore + 1 }
         try assertTrue(
-            spy.refreshCount == refreshesBefore + 1,
+            sawMenuRefresh,
             "v1210-wiring: menuWillOpen must invoke service.refreshNow() (before=\(refreshesBefore), after=\(spy.refreshCount))"
         )
         applySyntheticThermalDelta(vm: vm, step: 1, targetCPUCelsius: 58.0)
@@ -350,9 +350,9 @@ extension MenuAndWindowVerifier {
         // Workspace sleep notification handler must forward flushHistoryNow().
         let flushesBefore = spy.flushCount
         vm.handleWorkspaceWillSleep()
-        try? await Task.sleep(for: .milliseconds(40))
+        let sawSleepFlush = await waitUntil(timeout: .seconds(2)) { spy.flushCount == flushesBefore + 1 }
         try assertTrue(
-            spy.flushCount == flushesBefore + 1,
+            sawSleepFlush,
             "v1210-wiring: willSleep handler must invoke service.flushHistoryNow() (before=\(flushesBefore), after=\(spy.flushCount))"
         )
     }

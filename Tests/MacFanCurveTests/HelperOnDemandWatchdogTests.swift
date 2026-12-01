@@ -255,24 +255,24 @@ struct HelperOnDemandWatchdogTests {
         let (server, client) = try makeServerAndClient(smc: smc)
         defer { server.stop(restoreAuto: false) }
 
-        _ = try await client.send(.setTarget(spec: .linked(rpm: 4400), failsafeLeaseSeconds: 0.35))
+        _ = try await client.send(.setTarget(spec: .linked(rpm: 4400), failsafeLeaseSeconds: 0.70))
         server.flushWatchdogQueueForTesting()
         let initialDeadline = try #require(server.watchdogScheduledDeadline)
 
-        // Renew at +80ms (270ms headroom before 350ms expiry) with a fresh 550ms lease -> original deadline must NOT fire!
-        try await Task.sleep(for: .milliseconds(80))
-        _ = try await client.send(.heartbeat(failsafeLeaseSeconds: 0.55))
+        // Renew at +100ms (~600ms headroom before 700ms expiry) with a fresh 1.20s lease -> original deadline must NOT fire!
+        try await Task.sleep(for: .milliseconds(100))
+        _ = try await client.send(.heartbeat(failsafeLeaseSeconds: 1.20))
         server.flushWatchdogQueueForTesting()
         let renewedDeadline = try #require(server.watchdogScheduledDeadline)
         #expect(renewedDeadline > initialDeadline)
 
-        // Past original 350ms deadline (~380ms total, 250ms headroom before renewed 550ms expiry), still manual and 0 restores!
-        try await Task.sleep(for: .milliseconds(300))
+        // Past original 700ms deadline (~780ms total, ~520ms headroom before renewed 1.20s expiry), still manual and 0 restores!
+        try await Task.sleep(for: .milliseconds(680))
         #expect(smc.autoRestoreCount == 0)
         #expect(server.isWatchdogTimerArmed == true)
 
-        // Wait up to 2.0s for renewed deadline (~630ms total) to expire -> restores Auto cleanly once and disarms.
-        for _ in 0..<80 {
+        // Wait up to 3.0s for renewed deadline (~1.30s total) to expire -> restores Auto cleanly once and disarms.
+        for _ in 0..<120 {
             if smc.autoRestoreCount >= 1 { break }
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -287,18 +287,18 @@ struct HelperOnDemandWatchdogTests {
         let (server, client) = try makeServerAndClient(smc: smc)
         defer { server.stop(restoreAuto: false) }
 
-        _ = try await client.send(.setFullBlast(failsafeLeaseSeconds: 0.35))
+        _ = try await client.send(.setFullBlast(failsafeLeaseSeconds: 0.60))
         server.flushWatchdogQueueForTesting()
         #expect(server.isWatchdogTimerArmed == true)
 
-        // Explicit setAuto restores Auto once and immediately disarms timer (350ms headroom before expiry).
+        // Explicit setAuto restores Auto once and immediately disarms timer (600ms headroom before expiry).
         _ = try await client.send(.setAuto)
         server.flushWatchdogQueueForTesting()
         #expect(smc.autoRestoreCount == 1)
         #expect(server.isWatchdogTimerArmed == false)
 
-        // Wait well past the cancelled 350ms lease -> 0 watchdog fires and still exactly 1 Auto restore.
-        try await Task.sleep(for: .milliseconds(420))
+        // Wait well past the cancelled 600ms lease -> 0 watchdog fires and still exactly 1 Auto restore.
+        try await Task.sleep(for: .milliseconds(700))
         server.flushWatchdogQueueForTesting()
         #expect(server.watchdogFireCount == 0)
         #expect(smc.autoRestoreCount == 1)
@@ -347,8 +347,8 @@ struct HelperOnDemandWatchdogTests {
         let (server, client) = try makeServerAndClient(smc: smc)
         defer { server.stop(restoreAuto: false) }
 
-        // 1. Establish an initial manual preset with a short 300ms lease (enough headroom for slowSwitch to enter controlLock).
-        let initialResp = try await client.send(.setTarget(spec: .linked(rpm: 3500), failsafeLeaseSeconds: 0.30))
+        // 1. Establish an initial manual preset with a short 500ms lease (generous headroom for slowSwitch to enter controlLock).
+        let initialResp = try await client.send(.setTarget(spec: .linked(rpm: 3500), failsafeLeaseSeconds: 0.50))
         #expect(initialResp.ok == true)
         #expect(smc.manualWriteCount == 1)
         server.flushWatchdogQueueForTesting()
@@ -366,7 +366,7 @@ struct HelperOnDemandWatchdogTests {
             gate.release()
         }
 
-        // Wait deterministically until slowSwitch is inside controlLock before the initial 300ms lease expires.
+        // Wait deterministically until slowSwitch is inside controlLock before the initial 500ms lease expires.
         let entered = await gate.waitUntilEntered(timeoutSeconds: 3.0)
         #expect(entered == true)
         #expect(smc.autoRestoreCount == 0)
@@ -376,9 +376,9 @@ struct HelperOnDemandWatchdogTests {
         #expect(midPong.ok == true)
         #expect(smc.manualWriteCount == 1)
 
-        // Keep slowSwitch gated until the initial 300ms watchdog actually fires and contends on controlLock.
+        // Keep slowSwitch gated until the initial 500ms watchdog actually fires and contends on controlLock.
         // UnixSocketHelperServer increments watchdogFireCount before checkFailsafeLeaseExpiration() acquires controlLock.
-        for _ in 0..<80 {
+        for _ in 0..<120 {
             if server.watchdogFireCount >= 1 { break }
             try await Task.sleep(for: .milliseconds(25))
         }

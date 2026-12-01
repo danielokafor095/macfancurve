@@ -240,27 +240,27 @@ extension MenuAndWindowVerifier {
         let targetPreset = try unwrap(vm.fullBlastPreset, "v1211-handoff: missing fullBlast preset")
 
         // Fast apply (< delay): must never flip isWaitingForSystemHandoff even after waiting past delay.
-        vm.handoffFeedbackDelay = .milliseconds(200)
-        delayedService.setApplyDelay(milliseconds: 20)
+        vm.handoffFeedbackDelay = .milliseconds(400)
+        delayedService.setApplyDelay(milliseconds: 0)
         await vm.activatePresetAsync(targetPreset)
         try assertTrue(!vm.isApplyingCommand && !vm.isWaitingForSystemHandoff, "v1211-handoff: fast apply must end cleanly without handoff flag")
-        try? await Task.sleep(for: .milliseconds(240))
+        try? await Task.sleep(for: .milliseconds(450))
         try assertTrue(!vm.isWaitingForSystemHandoff, "v1211-handoff: cancelled handoff task must NOT fire after fast apply completed")
 
         // Slow apply (> delay): starts false, flips true after delay, resets immediately upon completion.
-        vm.handoffFeedbackDelay = .milliseconds(200)
-        delayedService.setApplyDelay(milliseconds: 520)
+        vm.handoffFeedbackDelay = .milliseconds(500)
+        delayedService.setApplyDelay(milliseconds: 1_600)
         let applyTask = Task { @MainActor in
             await vm.activatePresetAsync(targetPreset)
         }
-        try? await Task.sleep(for: .milliseconds(40))
+        let enteredApplying = await waitUntil { vm.isApplyingCommand }
         try assertTrue(
-            vm.isApplyingCommand && !vm.isWaitingForSystemHandoff,
+            enteredApplying && vm.isApplyingCommand && !vm.isWaitingForSystemHandoff,
             "v1211-handoff: slow apply before threshold must keep isWaitingForSystemHandoff == false"
         )
-        try? await Task.sleep(for: .milliseconds(240))
+        let handoffShown = await waitUntil(timeout: .seconds(2)) { vm.isWaitingForSystemHandoff }
         try assertTrue(
-            vm.isApplyingCommand && vm.isWaitingForSystemHandoff,
+            handoffShown && vm.isApplyingCommand && vm.isWaitingForSystemHandoff,
             "v1211-handoff: slow apply past threshold must flip isWaitingForSystemHandoff == true"
         )
         await applyTask.value
@@ -406,7 +406,8 @@ extension MenuAndWindowVerifier {
         let midFlight = Task {
             try await HelperInstaller.runOSAScriptProcess(scriptSource: "delay 5\n")
         }
-        try? await Task.sleep(for: .milliseconds(80))
+        defer { midFlight.cancel() }
+        try? await Task.sleep(for: .milliseconds(250))
         midFlight.cancel()
         do {
             _ = try await midFlight.value

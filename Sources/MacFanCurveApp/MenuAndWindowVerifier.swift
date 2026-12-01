@@ -385,15 +385,11 @@ enum MenuAndWindowVerifier {
             prefs.lastActivePresetID = FanPreset.balancedSeedPresetID
         }
         vm.updatePreferences { $0.menuBarDisplayMode = .rpm }
-        try? await Task.sleep(for: .milliseconds(60))
-
+        await vm.preferencesSyncTask?.value
         try assertTrue(
-            mock.preferencesStore.preferences.lastActivePresetID == FanPreset.balancedSeedPresetID,
-            "toggling General preference must preserve fresh lastActivePresetID from preferencesStore"
-        )
-        try assertTrue(
-            mock.preferencesStore.preferences.menuBarDisplayMode == .rpm,
-            "General preference mutation must persist"
+            mock.preferencesStore.preferences.lastActivePresetID == FanPreset.balancedSeedPresetID
+                && mock.preferencesStore.preferences.menuBarDisplayMode == .rpm,
+            "General preference mutation must persist (.rpm) while preserving fresh lastActivePresetID (mode=\(mock.preferencesStore.preferences.menuBarDisplayMode), preset=\(String(describing: mock.preferencesStore.preferences.lastActivePresetID)))"
         )
         print("PASS [policy-remember]: cold-launch destination & fresh preferencesStore preservation verified")
     }

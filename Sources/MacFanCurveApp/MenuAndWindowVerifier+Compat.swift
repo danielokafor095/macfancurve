@@ -326,7 +326,7 @@ extension MenuAndWindowVerifier {
 
         // 2. Transition to .rpmAndTemperature: variableLength, imageLeading, compact "RPM · °C" native title + image.
         vm.updatePreferences { $0.menuBarDisplayMode = .rpmAndTemperature }
-        try? await Task.sleep(for: .milliseconds(30))
+        _ = await waitUntil { item.length == NSStatusItem.variableLength && button.title.contains("°C") }
         try assertTrue(item.isVisible, "statusBar(.rpmAndTemperature): statusItem.isVisible must remain true")
         try assertTrue(item.length == NSStatusItem.variableLength, "statusBar(.rpmAndTemperature): length must be variableLength")
         try assertTrue(button.image != nil && button.image?.isTemplate == true, "statusBar(.rpmAndTemperature): image must remain valid")
@@ -353,7 +353,7 @@ extension MenuAndWindowVerifier {
 
         // 3. Transition back to .iconOnly: clean return to squareLength + imageOnly + empty title.
         vm.updatePreferences { $0.menuBarDisplayMode = .iconOnly }
-        try? await Task.sleep(for: .milliseconds(30))
+        _ = await waitUntil { item.length == NSStatusItem.squareLength && button.title.isEmpty }
         try assertTrue(item.isVisible, "statusBar(back to .iconOnly): statusItem.isVisible must remain true")
         try assertTrue(item.length == NSStatusItem.squareLength, "statusBar(back to .iconOnly): length must return to squareLength")
         try assertTrue(button.image != nil, "statusBar(back to .iconOnly): image must remain valid")
