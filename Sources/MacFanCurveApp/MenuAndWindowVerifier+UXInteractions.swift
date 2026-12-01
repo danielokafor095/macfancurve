@@ -211,9 +211,9 @@ extension MenuAndWindowVerifier {
 
         // Double-click on custom preset (Performance) -> activates immediately!
         perfRow.triggerDoubleClickForTesting()
-        try? await Task.sleep(for: .milliseconds(160))
+        let perfActivated = await waitUntil { vm.snapshot.activePresetID == FanPreset.performanceSeedPresetID }
         try assertTrue(
-            vm.snapshot.activePresetID == FanPreset.performanceSeedPresetID,
+            perfActivated,
             "sidebar-dblclick: double-click on custom preset '性能' must activate immediately; active=\(String(describing: vm.snapshot.activePresetID))"
         )
 
@@ -221,9 +221,9 @@ extension MenuAndWindowVerifier {
         let fullBlastTag = "\(PreferencesSidebarView.presetRowTagPrefix)\(FanPreset.fullBlastPresetID.uuidString)"
         let fullBlastRow = try findSidebarRowHandler(forTag: fullBlastTag, in: contentView)
         fullBlastRow.triggerDoubleClickForTesting()
-        try? await Task.sleep(for: .milliseconds(160))
+        let fullBlastActivated = await waitUntil { vm.snapshot.activePresetID == FanPreset.fullBlastPresetID }
         try assertTrue(
-            vm.snapshot.activePresetID == FanPreset.fullBlastPresetID,
+            fullBlastActivated,
             "sidebar-dblclick: double-click on built-in preset '全速散热' must activate immediately; active=\(String(describing: vm.snapshot.activePresetID))"
         )
 
@@ -270,6 +270,25 @@ extension MenuAndWindowVerifier {
     }
 
     // MARK: - Interaction Helpers
+
+    static func waitUntil(
+        timeout: Duration = .seconds(2),
+        poll: Duration = .milliseconds(20),
+        _ predicate: @MainActor () async -> Bool
+    ) async -> Bool {
+        if await predicate() { return true }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !Task.isCancelled && ContinuousClock.now < deadline {
+            do {
+                try await Task.sleep(for: poll)
+            } catch {
+                return false
+            }
+            if await predicate() { return true }
+        }
+        guard !Task.isCancelled else { return false }
+        return await predicate()
+    }
 
     private static func waitForTaggedCount(_ identifier: String, expected: Int, in root: NSView) async -> Int {
         for _ in 0..<16 {

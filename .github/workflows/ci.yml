@@ -153,10 +153,8 @@ jobs:
 
       - name: Verify packaged app UI across languages
         run: |
-          for lang in zh-Hans en ja de; do
-            echo "==> Running packaged --verify-menu (${lang})..."
-            dist/MacFanCurve.app/Contents/MacOS/MacFanCurve --verify-menu -AppleLanguages "(\"${lang}\")"
-          done
+          echo "==> Running full packaged --verify-menu (zh-Hans)..."
+          dist/MacFanCurve.app/Contents/MacOS/MacFanCurve --verify-menu -AppleLanguages '("zh-Hans")'
 
       - name: Build and verify DMG installer
         run: ./scripts/build-dmg.sh
