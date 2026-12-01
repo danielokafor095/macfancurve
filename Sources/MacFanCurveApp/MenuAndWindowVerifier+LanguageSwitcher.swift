@@ -284,9 +284,10 @@ extension MenuAndWindowVerifier {
                 vm.selectedDestination = .preset(presetID)
                 await settleLayout(contentView)
                 let headerTitle = try renderedTagText("preset.header.title", in: contentView)
+                let deleteTitle = try renderedTagText("preset.deleteButton", in: contentView)
                 try assertTrue(
-                    headerTitle == expectedTitle,
-                    "language-switcher(\(label)): starter PresetDetailHeaderView expected '\(expectedTitle)', got '\(headerTitle)'"
+                    headerTitle == expectedTitle && deleteTitle == (expectedIsChinese ? "删除配置" : "Delete Profile"),
+                    "language-switcher(\(label)): starter PresetCustomDetailView expected header='\(expectedTitle)' delete, got header='\(headerTitle)' delete='\(deleteTitle)'"
                 )
             }
 

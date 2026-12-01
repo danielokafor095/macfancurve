@@ -260,16 +260,17 @@ final class HoverTrackingPopUpButton: NSPopUpButton {
 
 // MARK: - macOS System Settings Footer Push Button
 
-/// Compact rounded macOS System Settings footer push button (e.g. `恢复默认配置` / `Reset Default Profiles`).
+/// Compact rounded macOS System Settings footer push button (e.g. `恢复默认配置` / `删除配置`).
 struct MacSettingsFooterPushButton: View {
     let title: String
+    var role: ButtonRole? = nil
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(role: role, action: action) {
             Text(title)
                 .font(SettingsTypography.rowLabel)
-                .foregroundStyle(.primary)
+                .foregroundStyle(role == .destructive ? Color.red : Color.primary)
                 .lineLimit(1)
         }
         .buttonStyle(MacSettingsFooterPushButtonStyle())
@@ -284,13 +285,27 @@ private struct MacSettingsFooterPushButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let isDark = colorScheme == .dark
+        let isDestructive = configuration.role == .destructive
+        let isInteractive = configuration.isPressed || isHovering
         let shape = RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-        let fillColor: Color = if isDark {
+
+        let fillColor: Color = if isDestructive && isInteractive {
+            if isDark {
+                Color.red.opacity(configuration.isPressed ? 0.24 : 0.16)
+            } else {
+                Color.red.opacity(configuration.isPressed ? 0.14 : 0.08)
+            }
+        } else if isDark {
             Color.white.opacity(configuration.isPressed ? 0.20 : (isHovering ? 0.16 : 0.12))
         } else {
             configuration.isPressed ? Color.black.opacity(0.06) : (isHovering ? Color(white: 0.985) : Color.white)
         }
-        let borderColor: Color = isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.14)
+
+        let borderColor: Color = if isDestructive && isInteractive {
+            Color.red.opacity(isDark ? 0.34 : 0.24)
+        } else {
+            isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.14)
+        }
 
         configuration.label
             .padding(.horizontal, 12)

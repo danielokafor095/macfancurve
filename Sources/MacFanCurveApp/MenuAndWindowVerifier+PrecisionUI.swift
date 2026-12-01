@@ -88,6 +88,28 @@ extension MenuAndWindowVerifier {
             await settleLayout(contentView)
             let metrics = try measureHeaderAndCard(in: contentView, label: label)
             measured.append((label, metrics))
+
+            let footerRect = try viewRect(tagged: "preset.footer", in: contentView)
+            let footerTextTag = (destination == .general) ? "settings.versionFooter" : "preset.footer.text"
+            let footerTextRect = try viewRect(tagged: footerTextTag, in: contentView)
+            try assertTrue(
+                abs(footerTextRect.midX - footerRect.midX) <= 1.5,
+                "\(label): footer text must be horizontally centered inside preset.footer (text=\(footerTextRect), footer=\(footerRect))"
+            )
+            if case .preset(let presetID) = destination, vm.preset(for: presetID)?.isBuiltIn == false {
+                let cardRect = try viewRect(tagged: "preset.card", in: contentView)
+                let deleteRect = try viewRect(tagged: "preset.deleteButton", in: contentView)
+                let isFlipped = contentView.isFlipped
+                let deleteBelowCard = isFlipped ? (deleteRect.minY >= cardRect.maxY - 1.0) : (deleteRect.maxY <= cardRect.minY + 1.0)
+                let footerBelowDelete = isFlipped ? (footerRect.minY >= deleteRect.maxY - 1.0) : (footerRect.maxY <= deleteRect.minY + 1.0)
+                try assertTrue(
+                    abs(deleteRect.height - 26.0) <= 1.0
+                        && abs(deleteRect.maxX - cardRect.maxX) <= 3.0
+                        && deleteBelowCard && footerBelowDelete
+                        && !cardRect.intersects(deleteRect) && !deleteRect.intersects(footerRect),
+                    "\(label): preset.deleteButton must be 26pt right-aligned push button between preset.card and centered preset.footer (card=\(cardRect), delete=\(deleteRect), footer=\(footerRect))"
+                )
+            }
         }
 
         let baseline = try unwrap(measured.first, "missing baseline geometry")
@@ -148,6 +170,7 @@ extension MenuAndWindowVerifier {
 
         let restRowRect = try viewRect(tagged: "preset.rpmRow", in: restHosting)
         let restCardRect = try viewRect(tagged: "preset.card", in: restHosting)
+        let restDeleteTopY = try topY(tagged: "preset.deleteButton", in: restHosting)
         let restFooterTopY = try topY(tagged: "preset.footer", in: restHosting)
 
         let editHosting = NSHostingView(
@@ -160,14 +183,17 @@ extension MenuAndWindowVerifier {
 
         let editRowRect = try viewRect(tagged: "preset.rpmRow", in: editHosting)
         let editCardRect = try viewRect(tagged: "preset.card", in: editHosting)
+        let editDeleteTopY = try topY(tagged: "preset.deleteButton", in: editHosting)
         let editFooterTopY = try topY(tagged: "preset.footer", in: editHosting)
 
         let rowDelta = abs(editRowRect.height - restRowRect.height)
         let cardDelta = abs(editCardRect.height - restCardRect.height)
+        let deleteDelta = abs(editDeleteTopY - restDeleteTopY)
         let footerDelta = abs(editFooterTopY - restFooterTopY)
 
         try assertTrue(rowDelta <= 0.5, "RPM header row height shifted by \(rowDelta)pt on focus")
         try assertTrue(cardDelta <= 0.5, "RPM card height shifted by \(cardDelta)pt on focus")
+        try assertTrue(deleteDelta <= 0.5, "Delete button vertical position shifted by \(deleteDelta)pt on focus")
         try assertTrue(footerDelta <= 0.5, "Footer vertical position shifted by \(footerDelta)pt on focus")
 
         // Part B: Verify inside click stays editing, while outside click commits edited RPM and blurs.
