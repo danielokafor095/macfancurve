@@ -151,7 +151,12 @@ struct PresetCustomDetailView: View {
             }
 
             configurationModules
-            footerRow
+
+            VStack(alignment: .leading, spacing: SettingsMetrics.groupSpacing) {
+                deletePresetActionRow
+                footerRow
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(ViewFrameProbe(box: probeBox))
         .onAppear {
@@ -289,40 +294,49 @@ struct PresetCustomDetailView: View {
         .layoutTag("fixed.card.speed")
     }
 
-    // MARK: - Footer
+    // MARK: - Footer Push Action & Safe Range
+
+    private var deletePresetActionRow: some View {
+        let deleteTitle = MacFanCurveL10n.string("preset.action.delete_preset")
+        return HStack {
+            Spacer(minLength: 0)
+            MacSettingsFooterPushButton(
+                title: deleteTitle,
+                role: .destructive
+            ) {
+                presentDeleteConfirmation()
+            }
+            .layoutTag("preset.deleteButton", value: deleteTitle)
+        }
+    }
 
     private var footerRow: some View {
         HStack(alignment: .center) {
+            Spacer(minLength: 0)
+
             if let error = viewModel.transientError {
                 Text(error)
                     .font(SettingsTypography.rowCaption)
                     .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
                     .lineLimit(2)
+                    .layoutTag("preset.footer.text", value: error)
             } else {
-                Text(
-                    MacFanCurveL10n.format(
-                        "preset.footer.safe_range",
-                        viewModel.chipDisplayName,
-                        MacFanCurveFormat.rpmNumber(profile.commonMinRPM),
-                        MacFanCurveFormat.rpmNumber(profile.commonMaxRPM)
-                    )
+                let safeRangeText = MacFanCurveL10n.format(
+                    "preset.footer.safe_range",
+                    viewModel.chipDisplayName,
+                    MacFanCurveFormat.rpmNumber(profile.commonMinRPM),
+                    MacFanCurveFormat.rpmNumber(profile.commonMaxRPM)
                 )
-                .font(SettingsTypography.rowCaption)
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-                .lineLimit(1)
+                Text(safeRangeText)
+                    .font(SettingsTypography.rowCaption)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .layoutTag("preset.footer.text", value: safeRangeText)
             }
 
-            Spacer(minLength: 12)
-
-            Button(MacFanCurveL10n.string("preset.action.delete_preset"), role: .destructive) {
-                presentDeleteConfirmation()
-            }
-            .buttonStyle(.plain)
-            .font(SettingsTypography.rowLabel)
-            .foregroundStyle(.red.opacity(0.85))
-            .focusEffectDisabled()
-            .focusable(false)
+            Spacer(minLength: 0)
         }
         .frame(minHeight: 20)
         .padding(.top, 2)

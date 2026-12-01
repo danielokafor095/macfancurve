@@ -71,15 +71,18 @@ struct ThermalMonitorView: View {
     // MARK: - Footer
 
     private var footerRow: some View {
-        HStack(alignment: .center) {
-            Text(footerText)
+        let text = footerText
+        return HStack(alignment: .center) {
+            Spacer(minLength: 0)
+            Text(text)
                 .font(SettingsTypography.rowCaption)
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
                 .lineLimit(1)
+                .layoutTag("preset.footer.text", value: text)
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .frame(minHeight: 20)
         .padding(.top, 2)
         .layoutTag("preset.footer")

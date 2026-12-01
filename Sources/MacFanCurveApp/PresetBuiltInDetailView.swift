@@ -57,24 +57,28 @@ struct PresetBuiltInDetailView: View {
 
     private var footerRow: some View {
         HStack(alignment: .center) {
+            Spacer(minLength: 0)
+
             if let error = viewModel.transientError {
                 Text(error)
                     .font(SettingsTypography.rowCaption)
                     .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
                     .lineLimit(2)
+                    .layoutTag("preset.footer.text", value: error)
             } else {
-                Text(
-                    MacFanCurveL10n.format(
-                        "preset.footer.safe_range",
-                        viewModel.chipDisplayName,
-                        MacFanCurveFormat.rpmNumber(profile.commonMinRPM),
-                        MacFanCurveFormat.rpmNumber(profile.commonMaxRPM)
-                    )
+                let safeRangeText = MacFanCurveL10n.format(
+                    "preset.footer.safe_range",
+                    viewModel.chipDisplayName,
+                    MacFanCurveFormat.rpmNumber(profile.commonMinRPM),
+                    MacFanCurveFormat.rpmNumber(profile.commonMaxRPM)
                 )
-                .font(SettingsTypography.rowCaption)
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-                .lineLimit(1)
+                Text(safeRangeText)
+                    .font(SettingsTypography.rowCaption)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .layoutTag("preset.footer.text", value: safeRangeText)
             }
 
             Spacer(minLength: 0)
