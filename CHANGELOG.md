@@ -5,6 +5,17 @@ All notable changes to MacFanCurve will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-03
+
+### Changed
+
+- **Unified Destructive Footer Push Button**: Updated custom profile deletion to use a right-aligned destructive `MacSettingsFooterPushButton` matching the native macOS System Settings push-button style (neutral `26pt` chrome with red label at rest, restrained red tint and border on hover/press), positioned above the safe-range footer.
+- **Centered Detail Footers**: Centered footer labels across custom profiles, built-in presets, and the Thermal Monitor view to eliminate horizontal layout shift when switching detail views, alongside refreshed bilingual Light/Dark README previews.
+
+### Fixed
+
+- **Test & CI Reliability**: Replaced wall-clock sleeps in helper watchdog, adaptive polling, and headless UI verifier checks with deterministic synchronization gates and bounded polling (`waitUntil`), and deduplicated redundant CI `--verify-menu` runs.
+
 ## [1.0.1] - 2026-11-30
 
 ### Changed

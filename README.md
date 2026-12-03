@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/macOS-15.7%2B-000000?logo=apple&logoColor=white" alt="macOS 15.7+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-2563EB" alt="Apple Silicon">
   <img src="https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white" alt="Swift 6.2">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-1.0.1-16A34A" alt="Version 1.0.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-1.0.2-16A34A" alt="Version 1.0.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B" alt="MIT License"></a>
 </p>
 
@@ -94,7 +94,7 @@ brew install --cask danielokafor095/tap/macfancurve
 
 ### DMG / ZIP Download
 
-Download `MacFanCurve-1.0.1-arm64.dmg` (recommended) from Releases, open it, and drag `MacFanCurve.app` into `/Applications`; `MacFanCurve-1.0.1-arm64.zip` is also available.
+Download `MacFanCurve-1.0.2-arm64.dmg` (recommended) from Releases, open it, and drag `MacFanCurve.app` into `/Applications`; `MacFanCurve-1.0.2-arm64.zip` is also available.
 
 ### Build from Source
 
@@ -104,7 +104,7 @@ Requires an Apple Silicon Mac with Xcode or Command Line Tools (Swift 6.2+):
 git clone https://github.com/danielokafor095/macfancurve.git
 cd macfancurve
 ./scripts/build-app.sh
-./scripts/build-dmg.sh   # optional: package dist/MacFanCurve-1.0.1-arm64.dmg
+./scripts/build-dmg.sh   # optional: package dist/MacFanCurve-1.0.2-arm64.dmg
 cp -R dist/MacFanCurve.app /Applications/
 ```
 
