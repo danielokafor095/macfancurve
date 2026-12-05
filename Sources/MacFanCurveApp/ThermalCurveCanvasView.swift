@@ -6,8 +6,26 @@ import SwiftUI
 /// optional cool auto-stop zone, draggable control point handles, and isolated hover/drag floating tooltip.
 struct ThermalCurveCanvasView: View {
     static let canvasHeight: CGFloat = 210
+    static let handleSize: CGFloat = 28
+    static let handleHitRadius: CGFloat = 14
+    static let dragActivationDistance: CGFloat = 2.0
     static let xAxisTicks: [Double] = [20, 40, 60, 80, 100]
     static let yAxisTicks: [Double] = [0, 25, 50, 75, 100]
+
+    private enum DragSession: Equatable {
+        case emptyCanvas, pressed(pointID: UUID), dragging(pointID: UUID)
+
+        var pointID: UUID? {
+            if case .pressed(let id) = self { return id }
+            if case .dragging(let id) = self { return id }
+            return nil
+        }
+
+        var draggingPointID: UUID? {
+            if case .dragging(let id) = self { return id }
+            return nil
+        }
+    }
 
     let curve: FanCurveSpec
     let minRPM: Int
@@ -17,7 +35,7 @@ struct ThermalCurveCanvasView: View {
     let onCommit: (FanCurveSpec) -> Void
     var forcedHoverLocation: CGPoint? = nil
 
-    @State private var draggingPointID: UUID?
+    @State private var dragSession: DragSession?
     @State private var hoveringPointID: UUID?
     @State private var hoverState = ThermalCurveHoverState()
     @Environment(\.colorScheme) private var colorScheme
@@ -37,7 +55,7 @@ struct ThermalCurveCanvasView: View {
 
         GeometryReader { proxy in
             let metrics = PlotMetrics(size: proxy.size)
-            let activeDragPoint = draggingPointID.flatMap { id in points.first(where: { $0.id == id }) }
+            let activeDragPoint = dragSession?.draggingPointID.flatMap { id in points.first(where: { $0.id == id }) }
 
             ZStack(alignment: .topLeading) {
                 CurvePlotLayersView(curve: activeCurve, metrics: metrics, isDark: isDark)
@@ -57,50 +75,31 @@ struct ThermalCurveCanvasView: View {
                 }
 
                 ThermalCurveHoverGuideLayer(
-                    curve: activeCurve,
-                    metrics: metrics,
-                    minRPM: minRPM,
-                    maxRPM: maxRPM,
-                    isDark: isDark,
-                    activeDragPoint: activeDragPoint,
-                    forcedHoverLocation: forcedHoverLocation,
-                    hoverState: hoverState
+                    curve: activeCurve, metrics: metrics, minRPM: minRPM, maxRPM: maxRPM,
+                    isDark: isDark, activeDragPoint: activeDragPoint,
+                    forcedHoverLocation: forcedHoverLocation, hoverState: hoverState
                 )
 
                 ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    pointHandle(point: point, index: index, curve: activeCurve, metrics: metrics)
+                    pointHandle(point: point, index: index, metrics: metrics)
                 }
 
                 ThermalCurveHoverTooltipLayer(
-                    curve: activeCurve,
-                    metrics: metrics,
-                    minRPM: minRPM,
-                    maxRPM: maxRPM,
-                    isDark: isDark,
-                    activeDragPoint: activeDragPoint,
-                    forcedHoverLocation: forcedHoverLocation,
-                    hoverState: hoverState
+                    curve: activeCurve, metrics: metrics, minRPM: minRPM, maxRPM: maxRPM,
+                    isDark: isDark, activeDragPoint: activeDragPoint,
+                    forcedHoverLocation: forcedHoverLocation, hoverState: hoverState
                 )
             }
             .frame(width: metrics.canvasSize.width, height: metrics.canvasSize.height, alignment: .topLeading)
             .contentShape(Rectangle())
             .onContinuousHover(coordinateSpace: .local) { phase in
-                guard draggingPointID == nil else { return }
-                switch phase {
-                case .active(let location):
-                    let activeSample = ThermalCurveHoverLogic.sample(
-                        at: location,
-                        curve: activeCurve,
-                        metrics: metrics,
-                        minRPM: minRPM,
-                        maxRPM: maxRPM
-                    )
-                    hoverState.updateHover(location: activeSample != nil ? location : nil, reduceMotion: reduceMotion)
-                case .ended:
-                    hoverState.clear(reduceMotion: reduceMotion)
-                }
+                handleCanvasHover(phase, curve: activeCurve, metrics: metrics)
             }
-            .coordinateSpace(name: "curveCanvasArea")
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { handleCanvasDragChanged($0, curve: activeCurve, metrics: metrics) }
+                    .onEnded { handleCanvasDragEnded($0, curve: activeCurve, metrics: metrics) }
+            )
         }
         .frame(maxWidth: .infinity)
         .frame(height: Self.canvasHeight)
@@ -110,12 +109,17 @@ struct ThermalCurveCanvasView: View {
         .layoutTag("curve.canvas")
         .accessibilityElement(children: .contain)
         .accessibilityLabel(MacFanCurveL10n.string("curve.canvas.a11y_label"))
+        .onChange(of: points.map(\.id)) { _, ids in
+            if let activeID = dragSession?.pointID, !ids.contains(activeID) { dragSession = nil }
+            if let hoveredID = hoveringPointID, !ids.contains(hoveredID) { hoveringPointID = nil }
+        }
+        .onDisappear { dragSession = nil; hoveringPointID = nil }
     }
 
     // MARK: - Interactive Draggable Control Point Handle
 
-    private func pointHandle(point: FanCurvePoint, index: Int, curve: FanCurveSpec, metrics: PlotMetrics) -> some View {
-        let isDragging = draggingPointID == point.id
+    private func pointHandle(point: FanCurvePoint, index: Int, metrics: PlotMetrics) -> some View {
+        let isDragging = dragSession?.draggingPointID == point.id
         let isSelected = selectedPointID == point.id || isDragging
         let isHovered = hoveringPointID == point.id
         let pos = CGPoint(x: metrics.x(for: point.temperatureC), y: metrics.y(for: point.speedPercent))
@@ -134,44 +138,70 @@ struct ThermalCurveCanvasView: View {
                 .shadow(color: Color.black.opacity(isDark ? 0.40 : 0.18), radius: 2.5, x: 0, y: 1)
                 .scaleEffect(isDragging ? 1.12 : 1.0)
         }
-        .frame(width: 28, height: 28)
-        .contentShape(Circle())
-        .position(pos)
-        .onHover { hovering in
-            hoveringPointID = hovering ? point.id : (hoveringPointID == point.id ? nil : hoveringPointID)
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .named("curveCanvasArea"))
-                .onChanged { value in
-                    selectedPointID = point.id
-                    let distance = hypot(value.translation.width, value.translation.height)
-                    if draggingPointID == point.id || distance >= 2.0 {
-                        if draggingPointID != point.id {
-                            hoverState.clearImmediately()
-                        }
-                        draggingPointID = point.id
-                        onChange(Self.updatedCurve(curve, draggingIndex: index, to: value.location, metrics: metrics))
-                    }
-                }
-                .onEnded { value in
-                    guard draggingPointID == point.id else { return }
-                    let updated = Self.updatedCurve(curve, draggingIndex: index, to: value.location, metrics: metrics)
-                    draggingPointID = nil
-                    onCommit(updated)
-                    let releaseSample = ThermalCurveHoverLogic.sample(
-                        at: value.location,
-                        curve: updated,
-                        metrics: metrics,
-                        minRPM: minRPM,
-                        maxRPM: maxRPM
-                    )
-                    hoverState.restoreAfterDrag(location: releaseSample != nil ? value.location : nil)
-                }
-        )
+        .frame(width: Self.handleSize, height: Self.handleSize)
+        .allowsHitTesting(false)
         .layoutTag("curve.point.\(index)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(MacFanCurveL10n.format("curve.canvas.point_a11y", index + 1, Int(point.temperatureC.rounded()), speedLabel))
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction { selectedPointID = point.id }
+        .offset(x: pos.x - Self.handleSize * 0.5, y: pos.y - Self.handleSize * 0.5)
+        .zIndex(isDragging ? 2 : (isSelected ? 1 : 0))
+    }
+
+    private func handleCanvasHover(_ phase: HoverPhase, curve: FanCurveSpec, metrics: PlotMetrics) {
+        guard dragSession?.draggingPointID == nil else { return }
+        switch phase {
+        case .active(let location):
+            let nextHoveredID = Self.hitTestPointIndex(at: location, in: curve, metrics: metrics, preferredPointID: selectedPointID)
+                .map { curve.points[$0].id }
+            if hoveringPointID != nextHoveredID { hoveringPointID = nextHoveredID }
+            let activeSample = ThermalCurveHoverLogic.sample(at: location, curve: curve, metrics: metrics, minRPM: minRPM, maxRPM: maxRPM)
+            hoverState.updateHover(location: activeSample != nil ? location : nil, reduceMotion: reduceMotion)
+        case .ended:
+            if hoveringPointID != nil { hoveringPointID = nil }
+            hoverState.clear(reduceMotion: reduceMotion)
+        }
+    }
+
+    private func handleCanvasDragChanged(_ value: DragGesture.Value, curve: FanCurveSpec, metrics: PlotMetrics) {
+        let points = curve.points
+        if dragSession == nil {
+            guard let hitIndex = Self.hitTestPointIndex(at: value.startLocation, in: curve, metrics: metrics, preferredPointID: selectedPointID) else {
+                dragSession = .emptyCanvas
+                return
+            }
+            let hitID = points[hitIndex].id
+            selectedPointID = hitID
+            dragSession = .pressed(pointID: hitID)
+        }
+        switch dragSession {
+        case .emptyCanvas, .none:
+            return
+        case .pressed(let pointID):
+            guard hypot(value.translation.width, value.translation.height) >= Self.dragActivationDistance else { return }
+            hoverState.clearImmediately()
+            dragSession = .dragging(pointID: pointID)
+            guard let index = points.firstIndex(where: { $0.id == pointID }) else { return }
+            onChange(Self.updatedCurve(curve, draggingIndex: index, to: value.location, metrics: metrics))
+        case .dragging(let pointID):
+            guard let index = points.firstIndex(where: { $0.id == pointID }) else { return }
+            onChange(Self.updatedCurve(curve, draggingIndex: index, to: value.location, metrics: metrics))
+        }
+    }
+
+    private func handleCanvasDragEnded(_ value: DragGesture.Value, curve: FanCurveSpec, metrics: PlotMetrics) {
+        let endedSession = dragSession
+        dragSession = nil
+        guard case .dragging(let pointID) = endedSession,
+              let index = curve.points.firstIndex(where: { $0.id == pointID }) else { return }
+        let updated = Self.updatedCurve(curve, draggingIndex: index, to: value.location, metrics: metrics)
+        onCommit(updated)
+        let nextHoveredID = Self.hitTestPointIndex(at: value.location, in: updated, metrics: metrics, preferredPointID: pointID)
+            .map { updated.points[$0].id }
+        if hoveringPointID != nextHoveredID { hoveringPointID = nextHoveredID }
+        let releaseSample = ThermalCurveHoverLogic.sample(at: value.location, curve: updated, metrics: metrics, minRPM: minRPM, maxRPM: maxRPM)
+        hoverState.restoreAfterDrag(location: releaseSample != nil ? value.location : nil)
     }
 
     // MARK: - Axis Labels & Overlays
@@ -208,7 +238,33 @@ struct ThermalCurveCanvasView: View {
             .layoutTag("curve.autoStopZone", value: label)
     }
 
-    // MARK: - Deterministic Drag Math & Tooltip Placement
+    // MARK: - Deterministic Hit-Testing, Drag Math & Tooltip Placement
+
+    static func hitTestPointIndex(
+        at location: CGPoint,
+        in curve: FanCurveSpec,
+        metrics: PlotMetrics,
+        hitRadius: CGFloat = handleHitRadius,
+        preferredPointID: UUID? = nil
+    ) -> Int? {
+        let points = curve.normalized().points
+        var bestIndex: Int?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, point) in points.enumerated() {
+            let distance = hypot(location.x - metrics.x(for: point.temperatureC), location.y - metrics.y(for: point.speedPercent))
+            guard distance <= hitRadius else { continue }
+            if bestIndex == nil || distance < bestDistance - 0.5 {
+                bestDistance = distance; bestIndex = index
+            } else if abs(distance - bestDistance) <= 0.5 {
+                let isPreferred = preferredPointID == point.id
+                let bestIsPreferred = bestIndex.map { points[$0].id == preferredPointID } ?? false
+                if isPreferred || (!bestIsPreferred && distance < bestDistance) {
+                    bestDistance = distance; bestIndex = index
+                }
+            }
+        }
+        return bestIndex
+    }
 
     static func updatedCurve(_ curve: FanCurveSpec, draggingIndex index: Int, to location: CGPoint, metrics: PlotMetrics) -> FanCurveSpec {
         var next = curve.normalized()
