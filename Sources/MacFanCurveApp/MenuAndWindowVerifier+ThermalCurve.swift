@@ -167,7 +167,11 @@ extension MenuAndWindowVerifier {
             let canvasBounds = canvasRect.insetBy(dx: -16, dy: -16)
             for idx in 0..<4 {
                 let ptRect = try viewRect(tagged: "curve.point.\(idx)", in: host)
-                try assertTrue(ptRect.width > 0 && ptRect.height > 0, "curve(\(check.lang)): zero-size point handle #\(idx)")
+                try assertTrue(
+                    abs(ptRect.width - ThermalCurveCanvasView.handleSize) <= 1.0
+                        && abs(ptRect.height - ThermalCurveCanvasView.handleSize) <= 1.0,
+                    "curve(\(check.lang)): curve.point.\(idx) must match \(Int(ThermalCurveCanvasView.handleSize))x\(Int(ThermalCurveCanvasView.handleSize)) handle bounds (got \(ptRect))"
+                )
                 try assertTrue(canvasBounds.contains(ptRect), "curve(\(check.lang)): curve.point.\(idx) escaped curve.canvas")
 
                 let rowRect = try viewRect(tagged: "curve.pointRow.\(idx)", in: host)
@@ -310,6 +314,7 @@ extension MenuAndWindowVerifier {
 
         vm.deletePreset(try unwrap(vm.preset(for: created.id), "missing created preset for cleanup"))
         try await verifyThermalCurveHoverOverlay()
+        try await verifyThermalCurveNodeDragAndHitTesting()
         print("PASS [thermal-curve-ui]: unified curve+points card, borderless mode/sensor pickers, auto-stop copy, hover tooltip, drag clamping & zh-Hans/en parity verified")
     }
 
