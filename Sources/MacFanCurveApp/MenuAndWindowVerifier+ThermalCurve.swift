@@ -480,7 +480,7 @@ extension MenuAndWindowVerifier {
             )
         }
 
-        // 5. Static performance invariants & v1.0.2 fallback version.
+        // 5. Static performance invariants & v1.0.3 fallback version.
         let appDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let bannedCanvas = "Canv" + "as(", bannedNumeric = "contentTransition(" + ".numericText"
         for filename in ["ThermalCurveCanvasView.swift", "ThermalCurveHoverOverlay.swift"] {
@@ -488,8 +488,8 @@ extension MenuAndWindowVerifier {
             try assertTrue(!source.contains(bannedCanvas) && !source.contains(bannedNumeric), "curve-hover: banned API in \(filename)")
         }
         try assertTrue(
-            PreferencesGeneralView.formattedAppVersion(infoDictionary: [:]).contains("1.0.2"),
-            "curve-hover: fallbackShortVersion must match 1.0.2"
+            PreferencesGeneralView.formattedAppVersion(infoDictionary: [:]).contains("1.0.3"),
+            "curve-hover: fallbackShortVersion must match 1.0.3"
         )
     }
 }

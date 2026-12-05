@@ -5,7 +5,7 @@ import SwiftUI
 /// external section titles, borderless-until-hover pickers, clean grouped cards, and
 /// right-aligned footer push button.
 struct PreferencesGeneralView: View {
-    private static let fallbackShortVersion = "1.0.2"
+    private static let fallbackShortVersion = "1.0.3"
 
     let viewModel: MacFanCurveViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
